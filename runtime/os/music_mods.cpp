@@ -8,7 +8,7 @@
 // tracks are replaced, never added, so names and hash tables stay as they are), the cache is never
 // cleaned up by the port (delete sdmc:/switch/msr/music-cache/ by hand whenever you like), and the
 // work runs on three cores with the CPU boosted, a progress screen shown by main_nx.c.
-#include "music_mods.h"
+#include "../switch/music_mods.h"   // kept out of os/*.h so adding it does not retranslate the game code (local_build.sh stamp)
 
 #include <algorithm>
 #include <array>

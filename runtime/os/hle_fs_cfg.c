@@ -15,7 +15,7 @@
 #include "hle.h"
 #include "msr_log.h"
 #ifdef __SWITCH__
-#include "music_mods.h"
+#include "../switch/music_mods.h"   // kept out of os/*.h so adding it does not retranslate the game code (local_build.sh stamp)
 #endif
 
 #define ARCHIVE_SELF_NCCH 0x3u

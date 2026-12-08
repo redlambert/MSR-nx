@@ -13,7 +13,7 @@ Pinned to the commits read on 2026-11-07. None of these dictate our design.
 ## Music mods (msr2ds v2.5.0)
 
 - gminustwo/msr2ds at 50318af (v2.5.0, 2026-12-06), GPL-2.0-or-later: `native/runtime/msr/music.cpp` (decoding, loop
-  tags, DSP-ADPCM predictor fitting and encoding, the BCWAV layout) ported into `runtime/os/music_mods.cpp`;
+  tags, DSP-ADPCM predictor fitting and encoding, the BCWAV layout) ported into `runtime/os/music_mods.cpp` (its header in `runtime/switch/`, outside the translation stamp);
   `layered_fs.cpp`'s ConvertMusic (cache key, the game track's loop flag) followed. Ours: tracks resampled to
   32728 Hz with a windowed-sinc filter, only the file table rebuilt (tracks replaced, never added), the
   cache never cleaned up by the port, a console progress screen with the CPU boosted.
