@@ -12,6 +12,10 @@ for f in cpu/dispatch.c cpu/interp_arm.c os/extras.c os/log.c os/mem.c os/svc.c 
   aarch64-none-elf-gcc $CFLAGS -c /r/$f -o nxrt/$(basename $f .c).o
 done
 aarch64-none-elf-g++ $CFLAGS -fno-exceptions -fno-rtti -I/r/gpu/dk -c /r/gpu/dk/vram_ref.cpp -o nxrt/vram_ref.o
+# music mods (os/music_mods.cpp): the decoders with their own warnings off, the converter with
+# exceptions on (it catches running out of memory on a long track and retries it alone)
+aarch64-none-elf-gcc $CFLAGS -w -c /r/os/music_decoders.c -o nxrt/music_decoders.o
+aarch64-none-elf-g++ $CFLAGS -std=gnu++17 -c /r/os/music_mods.cpp -o nxrt/music_mods.o
 echo RUNTIME-OK
 if [ "$1" = "link" ]; then
   # the shader pack (made from game data, never committed) goes inside msr.nro when there is one

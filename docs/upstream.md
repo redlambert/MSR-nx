@@ -10,6 +10,15 @@ Pinned to the commits read on 2026-11-07. None of these dictate our design.
 | fearkov/3dsrecomp | df82e6e (2026-11-04) | MIT (Cargo.toml; repo has no LICENSE file) | Generic 3DS function discovery and ARM/Thumb/VFP to C. |
 | fearkov/zakuro | c856685 (2026-11-05) | MIT | 3DS emulator built to run recompiled code: HLE services, PICA, audio. |
 
+## Music mods (msr2ds v2.5.0)
+
+- gminustwo/msr2ds at 50318af (v2.5.0, 2026-12-06), GPL-2.0-or-later: `native/runtime/msr/music.cpp` (decoding, loop
+  tags, DSP-ADPCM predictor fitting and encoding, the BCWAV layout) ported into `runtime/os/music_mods.cpp`;
+  `layered_fs.cpp`'s ConvertMusic (cache key, the game track's loop flag) followed. Ours: tracks resampled to
+  32728 Hz with a windowed-sinc filter, only the file table rebuilt (tracks replaced, never added), the
+  cache never cleaned up by the port, a console progress screen with the CPU boosted.
+- Its decoders (`externals/audio-decoders`) copied unchanged to `runtime/os/audio_decoders/`.
+
 ## Notes
 
 - Since 0.7.0 the repo is GPL-3.0-or-later (msr2ds's interpreter is in it). The earlier MIT code

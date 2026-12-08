@@ -15,6 +15,7 @@
 #define MSR_VERSION "0.8.7 test (3 screen buffers option, steadier frame counter)"
 #include "frame_plan.h"
 #include "audio_stretch.h"
+#include "music_mods.h"
 #include "msr_cpu.h"
 #include "msr_log.h"
 #include "msr_mem.h"
@@ -989,6 +990,19 @@ static void input_poll(void) {
 
 // ---- main -------------------------------------------------------------------------------------------
 
+// The music mods' progress screen (libnx's console, only while tracks convert, before deko3d starts)
+static int g_music_console;
+static void music_progress(int done, int total, const char* name) {
+    if (!g_music_console) {
+        consoleInit(NULL);
+        g_music_console = 1;
+    }
+    printf("\x1b[20;20HMSR-nx: converting your music, %d of %d done   ", done, total);
+    printf("\x1b[22;20H%-50.50s", name);
+    printf("\x1b[24;20HThis only happens when tracks are added or changed.");
+    consoleUpdate(NULL);
+}
+
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
     appletLockExit();
@@ -1063,6 +1077,12 @@ int main(int argc, char** argv) {
     padInitializeDefault(&g_pad);
     hidInitializeTouchScreen();
     mutexInit(&g_qlock);
+    // Music mods: your tracks in sdmc:/switch/msr/music/ converted (first start after a change only,
+    // with a progress screen and the CPU boosted) before the game's RomFS is opened
+    appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
+    msr_music_prepare(DIR, music_progress);
+    appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
+    if (g_music_console) consoleExit(NULL);   // the console's screen goes before deko3d takes the window
     display_init();
     if (!cpu_render) {
         dkr_init(g_dev, g_queue, &g_qlock);

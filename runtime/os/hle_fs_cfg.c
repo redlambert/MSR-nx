@@ -14,6 +14,9 @@
 #endif
 #include "hle.h"
 #include "msr_log.h"
+#ifdef __SWITCH__
+#include "music_mods.h"
+#endif
 
 #define ARCHIVE_SELF_NCCH 0x3u
 #define ARCHIVE_SAVEDATA  0x4u
@@ -37,6 +40,7 @@ typedef struct {
     FILE* fp;
     u64 base, size;
     int writable;
+    int romfs;   // the game's RomFS, read through the music mods (os/music_mods.cpp)
 } HostFile;
 
 #define MAX_FILES 64
@@ -78,6 +82,7 @@ static int add_file(FILE* fp, u64 base, int writable) {
             g_files[k].base = base;
             g_files[k].size = size_of(fp) - base;
             g_files[k].writable = writable;
+            g_files[k].romfs = 0;
             return k;
         }
     fclose(fp);
@@ -228,7 +233,14 @@ static int open_romfs(void) {
         msr_receipt("fs: cannot open %s", path);
         return -1;
     }
-    return add_file(fp, 0x1000, 0);
+    int f = add_file(fp, 0x1000, 0);
+#ifdef __SWITCH__
+    if (f >= 0 && msr_music_active()) {
+        g_files[f].romfs = 1;
+        g_files[f].size = msr_music_romfs_size(g_files[f].size);
+    }
+#endif
+    return f;
 }
 
 // Opens a file of an archive. Returns a file session handle or 0 with *err set.
@@ -265,8 +277,15 @@ static int fs_file(Ipc* q, KObject* o) {
         if (f->fp && off < f->size) {
             u64 left = f->size - off;
             u32 want = left < size ? (u32)left : size;
-            seek64(f->fp, f->base + off);
-            got = (u32)fread(g_mem + dst, 1, want, f->fp);
+#ifdef __SWITCH__
+            if (f->romfs) {
+                got = msr_music_romfs_read(f->fp, f->base, off, want, g_mem + dst);
+            } else
+#endif
+            {
+                seek64(f->fp, f->base + off);
+                got = (u32)fread(g_mem + dst, 1, want, f->fp);
+            }
             { extern void (*pica_invalidate_hook)(u32, u32); if (pica_invalidate_hook) pica_invalidate_hook(dst, got); }
         }
         msr_log("fs: read %X bytes at %llX -> %08X (%X read)", size, (unsigned long long)off, dst, got);
@@ -317,7 +336,8 @@ static int fs_file(Ipc* q, KObject* o) {
     }
     case 0x0808:  // Close
         if (f->fp) fclose(f->fp);
-        f->fp = 0;   // the game closes the session handle itself
+        f->fp = 0;
+        f->romfs = 0;   // the game closes the session handle itself
         ipc_reply(q, 0, 0);
         return 1;
     case 0x0807: case 0x0809: case 0x080A:  // SetAttributes, Flush, SetPriority

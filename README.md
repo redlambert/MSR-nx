@@ -98,6 +98,27 @@ Up/down picks a row, left/right changes it, A confirms, B or minus closes. Setti
 | GPU sync, Copies | Renderer options for testing; leave them at Fewer waits and From images |
 | Button mapping | Any Switch button for each 3DS button and for Next beam |
 
+## Music mods
+
+You can replace the game's music with your own tracks, as `.ogg`, `.wav`, `.mp3` or `.flac` files.
+
+1. Start the game once. It makes `sdmc:/switch/msr/music/` with `game tracks.txt` in it: every music track the
+   game has, with its length and whether it loops.
+2. Put your tracks in `sdmc:/switch/msr/music/`, each named after the game track it replaces (for example
+   `m_title99.ogg`). Letter case does not matter. A name the game has in two folders (`music` and `maps`)
+   replaces both.
+3. Start the game. Tracks that are new or changed are converted once to the game's format, with a progress
+   screen (a whole soundtrack can take a few minutes the first time), and kept in
+   `sdmc:/switch/msr/music-cache/`. Later starts use the cache and take no extra time.
+
+Loops: a track with `LOOPSTART` and `LOOPLENGTH` (or `LOOPEND`) tags in samples (`.ogg`, `.flac`), or a `.wav`
+with a sampler (`smpl`) loop, loops there. Any other track loops from its start where the game's track loops, and
+plays once where the game's plays once (jingles, the ending). Mono tracks play in both speakers.
+
+To go back to a game track, remove yours from the folder. The cache folder is never cleaned up by the port:
+delete `music-cache/` whenever you like and the tracks are converted again at the next start. The receipt
+(`switchlogs/`) has a `music:` line for each track saying what was made of it, or why it was skipped.
+
 ## Reporting problems
 
 Open an issue with where in the game it happened, what you saw, and the newest folder from
