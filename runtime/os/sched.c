@@ -216,6 +216,41 @@ int sched_poll_timers(void) {
     return fired;
 }
 
+// Puts a timer on an outside clock's grid (the Switch screen's refreshes, os/hle_hid_gsp.c gsp_vblank):
+// the grid is anchor_wall_ns + offset_ns + k * period_ns, the anchor on the monotonic clock as
+// wall_ns reads it. Called from the timer's own function, after sched_poll_timers has moved its next
+// firing one period on: that firing moves to the grid point nearest it (at most half a period, so
+// the first lock gives one interval between a half and one and a half periods, then every interval
+// is the screen's), and the period becomes the screen's. Without this the timer ran a fixed
+// 16,666,667 ns on its own and slowly drifted against the screen (msr2ds #108: then a picture
+// landed on either side of a refresh in turn, held for 1 or 3 refreshes instead of 2).
+// Real-time mode only.
+void sched_timer_follow(void (*fn)(void), u64 anchor_wall_ns, u64 period_ns, u64 offset_ns) {
+    if (!sched_realtime || !g_rt_start || !period_ns) return;
+    int k = 0;
+    while (k < g_ntimers && g_timers[k].fn != fn) k++;
+    if (k == g_ntimers) return;
+    if (anchor_wall_ns + offset_ns <= g_rt_start) return;
+    s64 a = (s64)(anchor_wall_ns + offset_ns - g_rt_start);   // on the game clock
+    s64 p = (s64)period_ns;
+    s64 natural = (s64)g_timers[k].next;
+    s64 d = natural - a;
+    s64 m = d >= 0 ? (d + p / 2) / p : -((-d + p / 2) / p);   // the grid point nearest the natural one
+    s64 next = a + m * p;
+    if (next > 0) g_timers[k].next = (u64)next;
+    g_timers[k].period = period_ns;
+}
+
+// A timer's period, its next firing one period after the last (os/hle_hid_gsp.c: back to the fixed
+// 60 Hz when the port menu's Frame timing is set to Timer).
+void sched_timer_set_period(void (*fn)(void), u64 period_ns) {
+    for (int k = 0; k < g_ntimers; k++)
+        if (g_timers[k].fn == fn && g_timers[k].period != period_ns) {
+            g_timers[k].next = g_timers[k].next - g_timers[k].period + period_ns;
+            g_timers[k].period = period_ns;
+        }
+}
+
 static u64 next_timer(void) {
     u64 t = 0;
     for (int k = 0; k < g_ntimers; k++) if (!t || g_timers[k].next < t) t = g_timers[k].next;

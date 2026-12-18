@@ -17,6 +17,7 @@ extern int dkr_frame_limit;       // gpu/dk/dk_pica.c
 extern volatile u32 msr_frame_limit_ms;   // os/sched.c
 extern volatile int msr_fps60;
 extern volatile int msr_gx_async;   // os/hle_hid_gsp.c
+extern volatile int msr_vsync_lock;   // os/hle_hid_gsp.c: the game's vblank follows the screen
 static void fps_apply(void) {
     msr_frame_limit_ms = g_set.fps60 ? 16 : 33;
     msr_fps60 = g_set.fps60;
@@ -54,7 +55,7 @@ static const char* sw_name(u64 b) {
     return "(none)";
 }
 
-enum { ROW_LAYOUT, ROW_MINIMAP, ROW_SCALE, ROW_RATE, ROW_NEWEST, ROW_BUFFERS, ROW_GTEST, ROW_GXT, ROW_CLOCK, ROW_GPU, ROW_FPS, ROW_SYNC, ROW_COPIES,
+enum { ROW_LAYOUT, ROW_MINIMAP, ROW_SCALE, ROW_RATE, ROW_VSYNC, ROW_NEWEST, ROW_BUFFERS, ROW_GTEST, ROW_GXT, ROW_CLOCK, ROW_GPU, ROW_FPS, ROW_SYNC, ROW_COPIES,
        ROW_GALLERY, ROW_DIFFICULTY, ROW_FUSION, ROW_BIND0, ROW_RESET = ROW_BIND0 + NBIND, ROW_CLOSE, NROWS };
 #define ROW_EXTRAS ROW_GALLERY   // the first extras row (a gap above it)
 static const u32 k_extra_bit[3] = {MSR_EXTRA_GALLERIES, MSR_EXTRA_DIFFICULTY, MSR_EXTRA_FUSION};   // ROW_GALLERY onward
@@ -113,7 +114,7 @@ static void save(void) {
     FILE* f = fopen(g_path, "w");
     if (!f) return;
     fprintf(f, "layout=%d\nclock=%d\ngpu=%d\nfps=%d\nsync=%d\ncopies=%d\nscale=%d\nfps60=%d\ngxthread=%d\n", g_set.layout, g_set.clock, g_set.gpu, g_set.show_fps, g_set.sync, g_set.copies, g_set.scale, g_set.fps60, g_set.gxthread);
-    fprintf(f, "newest=%d\nextras=%d\nminimap=%d\nbuffers=%d\n", g_set.newest, g_set.extras, g_set.minimap, g_set.buffers);
+    fprintf(f, "newest=%d\nextras=%d\nminimap=%d\nbuffers=%d\nvsync=%d\n", g_set.newest, g_set.extras, g_set.minimap, g_set.buffers, g_set.vsync);
     for (int k = 0; k < NBIND; k++) fprintf(f, "bind%d=%llu\n", k, (unsigned long long)g_set.bind[k]);
     fclose(f);
 }
@@ -125,6 +126,7 @@ void port_menu_init(const char* settings_path) {
     g_set.sync = 1;   // Fewer waits: played on since test 13 without problems
     g_set.newest = 1;
     g_set.minimap = 1;
+    g_set.vsync = 1;   // Frame timing: Screen
     memcpy(g_set.bind, k_bind_default, sizeof g_set.bind);
     FILE* f = fopen(g_path, "r");
     int found = 0;
@@ -145,6 +147,7 @@ void port_menu_init(const char* settings_path) {
             else if (sscanf(line, "newest=%d", &v) == 1) g_set.newest = v != 0;
             else if (sscanf(line, "minimap=%d", &v) == 1) g_set.minimap = v != 0;
             else if (sscanf(line, "buffers=%d", &v) == 1) g_set.buffers = v != 0;
+            else if (sscanf(line, "vsync=%d", &v) == 1) g_set.vsync = v != 0;
             else if (sscanf(line, "extras=%d", &v) == 1) g_set.extras = v & (MSR_EXTRA_GALLERIES | MSR_EXTRA_DIFFICULTY | MSR_EXTRA_FUSION);
             else if (sscanf(line, "bind%d=%llu", &k, &b) == 2 && k >= 0 && k < NBIND) g_set.bind[k] = b;
         }
@@ -156,10 +159,12 @@ void port_menu_init(const char* settings_path) {
     dkr_set_scale(2 + g_set.scale);
     fps_apply();
     msr_gx_async = !g_set.gxthread;
+    msr_vsync_lock = g_set.vsync;
     dkr_frame_limit = g_set.newest;
     msr_extras = (u32)g_set.extras;
     msr_receipt("menu: settings %s: layout %s, CPU clock %s", found ? "loaded" : "default", k_layout_names[g_set.layout],
                 k_clock_names[g_set.clock]);
+    msr_receipt("menu: frame timing %s", g_set.vsync ? "Screen" : "Timer");
     msr_receipt("menu: show newest frame %s; extras: gallery unlocks %s, every difficulty %s, Fusion suit %s",
                 g_set.newest ? "on" : "off", (g_set.extras & MSR_EXTRA_GALLERIES) ? "on" : "off",
                 (g_set.extras & MSR_EXTRA_DIFFICULTY) ? "on" : "off", (g_set.extras & MSR_EXTRA_FUSION) ? "on" : "off");
@@ -198,10 +203,10 @@ static void draw(void) {
     fill(0, PANEL_H - 4, PANEL_W, 4, RGBA(230, 120, 30));
     text(24, 16, "MSR-nx port menu", RGBA(255, 200, 120));
     int y = 52;
-    for (int r = 0; r < NROWS; r++, y += 22) {   // 22: the Screen buffers row made 23 too tall for the panel
+    for (int r = 0; r < NROWS; r++, y += 21) {   // 21: the Frame timing row made 22 too tall for the panel (Screen buffers made 23)
         if (r == ROW_EXTRAS || r == ROW_BIND0 || r == ROW_RESET) y += 8;
         int sel = r == g_row;
-        if (sel) fill(12, y - 4, PANEL_W - 24, 22, RGBA(50, 70, 110));
+        if (sel) fill(12, y - 3, PANEL_W - 24, 21, RGBA(50, 70, 110));
         u32 c = sel ? RGBA(255, 255, 255) : RGBA(190, 200, 215);
         char v[64] = "";
         const char* label = "";
@@ -210,6 +215,7 @@ static void draw(void) {
         else if (r == ROW_GPU) { label = "GPU clock"; snprintf(v, sizeof v, "< %s >", k_gpu_names[g_set.gpu]); }
         else if (r == ROW_SYNC) { static const char* sn[3] = {"Safe", "Fewer waits", "Lean"}; label = "GPU sync"; snprintf(v, sizeof v, "< %s >", sn[g_set.sync]); }
         else if (r == ROW_GXT) { label = "Graphics thread"; snprintf(v, sizeof v, "< %s >", g_set.gxthread ? "Off" : "On"); }
+        else if (r == ROW_VSYNC) { label = "Frame timing"; snprintf(v, sizeof v, "< %s >", g_set.vsync ? "Screen" : "Timer"); }
         else if (r == ROW_RATE) { label = "Frame rate"; snprintf(v, sizeof v, "< %s >", g_set.fps60 ? "60" : "30 (3DS)"); }
         else if (r == ROW_SCALE) { static const char* sn[3] = {"1x (native)", "1.5x", "2x"}; label = "3D screen resolution"; snprintf(v, sizeof v, "< %s >", sn[g_set.scale]); }
         else if (r == ROW_COPIES) { label = "Copies"; snprintf(v, sizeof v, "< %s >", g_set.copies ? "Through VRAM" : "From images"); }
@@ -293,6 +299,12 @@ u32 port_menu_input(u64 held) {
             g_set.fps60 = !g_set.fps60;
             fps_apply();
             msr_receipt("menu: frame rate %s", g_set.fps60 ? "60" : "30");
+            g_dirty = 1;
+        }
+        if ((dx || (down & HidNpadButton_A)) && g_row == ROW_VSYNC) {
+            g_set.vsync = !g_set.vsync;
+            msr_vsync_lock = g_set.vsync;
+            msr_receipt("menu: frame timing %s", g_set.vsync ? "Screen" : "Timer");
             g_dirty = 1;
         }
         if (dx && g_row == ROW_SCALE) {

@@ -24,6 +24,7 @@ typedef struct {
     int gtest;         // GPU test (not saved): 0 Normal, 1 Plain pixels, 2 Capture 1 s, 3 Old descriptors, 4 Trace 1 s, 5 A/B descriptors (dk_pica.c dkr_set_gpu_test)
     int buffers;       // Screen buffers: 0 two, 1 three (main_nx.c swap_make)
     int minimap;       // single-screen mode: 1 the bottom screen's map around Samus drawn in the top right during play
+    int vsync;         // Frame timing: 1 Screen (the game's vblank follows the screen's refreshes, os/hle_hid_gsp.c), 0 Timer (its own 60 Hz)
     int extras;        // MSR_EXTRA_* bits (os/extras.h): galleries, every difficulty, Fusion suit
     u64 bind[NBIND];   // Switch button (HidNpadButton_*) for A, B, X, Y, L, R, Start, Select, Next beam
 } PortSettings;

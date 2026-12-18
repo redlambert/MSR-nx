@@ -551,12 +551,37 @@ static void shared_page_clock(void) {
     wr32(0x1FF81000u, sel);
 }
 
+// The Switch screen's refreshes (switch/main_nx.c vsync_thread; left 0 on the PC probe): the time of
+// the last one on the monotonic clock and the measured time between them. msr_vsync_lock is the port
+// menu's Frame timing (1 Screen, 0 Timer).
+volatile unsigned long long msr_vsync_wall_ns, msr_vsync_period_ns;
+volatile int msr_vsync_lock;
+// Where the game's vblank lands: this long after one of the screen's refreshes. The picture it
+// latches then has nearly a whole refresh to get through main_nx.c present() before the screen's
+// next one, so every picture reaches the screen the same number of refreshes after its vblank.
+#define VSYNC_AFTER_NS 1500000ull
+#define VBLANK_TIMER_NS 16666667ull
+// os/sched.c (declared here, not in sched.h: the os headers are in the build's translation stamp)
+void sched_timer_follow(void (*fn)(void), unsigned long long anchor_wall_ns, unsigned long long period_ns, unsigned long long offset_ns);
+void sched_timer_set_period(void (*fn)(void), unsigned long long period_ns);
+
 static void gsp_vblank(void) {
     static unsigned n;
+    static int following;
     if (n++ % 60 == 0) shared_page_clock();
     gsp_latch_framebuffers();
     gsp_interrupt(IRQ_VBLANK_TOP);
     gsp_interrupt(IRQ_VBLANK_BOTTOM);
+    unsigned long long p = msr_vsync_period_ns, w = msr_vsync_wall_ns;
+    if (msr_vsync_lock && w && p >= 16000000ull && p <= 17500000ull) {
+        sched_timer_follow(gsp_vblank, w, p, VSYNC_AFTER_NS);
+        if (!following) msr_receipt("frame timing: the game's vblank follows the screen (%.3f Hz)", 1e9 / (double)p);
+        following = 1;
+    } else if (following) {
+        sched_timer_set_period(gsp_vblank, VBLANK_TIMER_NS);
+        msr_receipt("frame timing: the game's own 60 Hz timer");
+        following = 0;
+    }
 }
 
 int svc_gsp(Ipc* q) {
@@ -564,7 +589,8 @@ int svc_gsp(Ipc* q) {
     // 60.00 Hz, the Switch screen's rate (the 3DS's is 59.83). At 59.83 the game makes 29.92
     // pictures a second against a 60 Hz screen, so about every 6 seconds one picture is held for
     // an extra refresh: a regular hitch. The game's frame limit (33 ms, two vblanks) still holds.
-    if (!timer) { timer = 1; sched_add_timer(16666667, gsp_vblank); }
+    // With Frame timing on Screen (the default) the timer then follows the screen's own refreshes.
+    if (!timer) { timer = 1; sched_add_timer(VBLANK_TIMER_NS, gsp_vblank); }
     switch (q->cmd) {
     case 0x000C:  // TriggerCmdReqQueue
         gx_run_queue();

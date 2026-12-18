@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <switch.h>
 #include "boot.h"
-#define MSR_VERSION "0.8.7 test (3 screen buffers option, steadier frame counter)"
+#define MSR_VERSION "0.8.8 test (frame timing follows the screen)"
 #include "frame_plan.h"
 #include "audio_stretch.h"
 #include "music_mods.h"
@@ -47,6 +47,70 @@ extern s16 msr_audio_ring[];
 extern volatile u32 msr_audio_write;
 typedef struct { u32 left, right, stride, format; unsigned swaps; } MsrFramebuffer;
 extern MsrFramebuffer msr_fb[2];
+
+// ---- the screen's refreshes -----------------------------------------------------------------------
+// A thread waits on the display's vsync event and records each refresh for os/hle_hid_gsp.c, whose
+// vblank timer then follows the screen (port menu: Frame timing). It also counts how many refreshes
+// each new top-screen picture stayed on the screen: at a steady 30 every one should be 2, and 1s and
+// 3s in pairs are the judder of a vblank drifting against the screen.
+extern volatile unsigned long long msr_vsync_wall_ns, msr_vsync_period_ns;   // os/hle_hid_gsp.c
+static volatile unsigned g_presented_top;   // new top-screen pictures presented (present(), after the GPU finished them)
+static volatile unsigned g_held[4];         // pictures held 1, 2, 3, 4 or more refreshes
+static volatile int g_vs_on, g_vs_run;
+static ViDisplay g_vs_disp;
+static Event g_vs_event;
+static Thread g_vs_thread;
+static unsigned long long vs_mono_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);   // the clock os/sched.c reads
+    return (unsigned long long)t.tv_sec * 1000000000ull + (unsigned long long)t.tv_nsec;
+}
+static void vsync_thread(void* arg) {
+    (void)arg;
+    unsigned long long last = 0, avg = 16666667ull;
+    unsigned seen = g_presented_top;
+    int held = 0;
+    while (g_vs_run) {
+        if (R_FAILED(eventWait(&g_vs_event, 100000000ull))) continue;   // 100 ms: none while the screen is off
+        unsigned long long now = vs_mono_ns();
+        if (last) {
+            unsigned long long d = now - last;
+            if (d > 15000000ull && d < 18500000ull) avg = (avg * 31 + d) / 32;   // a missed one (sleep, loading) is left out
+        }
+        last = now;
+        msr_vsync_period_ns = avg;
+        msr_vsync_wall_ns = now;
+        held++;
+        unsigned s = g_presented_top;
+        if (s != seen) {   // a new picture from this refresh on: the one before stayed `held` refreshes
+            if (held >= 1 && held <= 120) g_held[held < 4 ? held - 1 : 3]++;   // past 2 s: a load or the menu, not counted
+            seen = s;
+            held = 0;
+        }
+    }
+}
+static void vsync_start(void) {
+    Result rc = viInitialize(ViServiceType_Default);
+    if (R_SUCCEEDED(rc)) rc = viOpenDefaultDisplay(&g_vs_disp);
+    if (R_SUCCEEDED(rc)) rc = viGetDisplayVsyncEvent(&g_vs_disp, &g_vs_event);
+    if (R_SUCCEEDED(rc)) {
+        g_vs_run = 1;
+        rc = threadCreate(&g_vs_thread, vsync_thread, 0, 0, 0x4000, 0x20, 2);   // above the screens' loop, on its core
+        if (R_SUCCEEDED(rc)) rc = threadStart(&g_vs_thread);
+    }
+    g_vs_on = R_SUCCEEDED(rc);
+    if (g_vs_on) msr_receipt("frame timing: listening to the screen's refreshes");
+    else msr_receipt("frame timing: the screen's refresh signal is not available (%08X); the game keeps its own 60 Hz timer", rc);
+}
+static void vsync_stop(void) {
+    if (!g_vs_on) return;
+    g_vs_run = 0;
+    threadWaitForExit(&g_vs_thread);
+    threadClose(&g_vs_thread);
+    eventClose(&g_vs_event);
+    viCloseDisplay(&g_vs_disp);
+    viExit();
+}
 
 // ---- the game ------------------------------------------------------------------------------------
 
@@ -458,7 +522,8 @@ static void present(void) {
     // fewer reach the screen (receipt: 162 game pictures and 70 shown in 5 s)
     static unsigned shown_n;
     static unsigned long long shown_ns;
-    if (msr_fb[0].swaps != seen[0]) { shown_n++; shown_ns = msr_now_ns(); g_shown_total++; }
+    int new_top = msr_fb[0].swaps != seen[0];
+    if (new_top) { shown_n++; shown_ns = msr_now_ns(); g_shown_total++; }
     seen[0] = msr_fb[0].swaps; seen[1] = msr_fb[1].swaps;
     MSR_PERF_BEGIN(PERF_PRESENT);
     // the GPU renderer converts the screens on the GPU from its copy of VRAM; otherwise (or for a
@@ -775,6 +840,7 @@ static void present(void) {
     dkQueueFlush(g_queue);
     mutexUnlock(&g_qlock);
     dkFenceWait(&done, -1);
+    if (new_top) g_presented_top++;   // finished and queued: the screen shows it at its next refresh
     dkCmdBufClear(g_cmd);
     if (g_out_shot == 2) {   // rows bottom to top there (the output is shown upside down)
         g_out_shot = 0;
@@ -1073,6 +1139,7 @@ int main(int argc, char** argv) {
     msr_svc_limit = ~0u;
 
     port_menu_init(DIR "/settings.ini");
+    vsync_start();
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
     hidInitializeTouchScreen();
@@ -1220,6 +1287,16 @@ int main(int argc, char** argv) {
                         msr_receipt("  game frames: %u (frame rate 30), %u more than 35 ms after the last; longest %.1f ms",
                                     fg[0] - f0[0], fg[2] - f0[2], msr_frame_worst_ns / 1e6);
                     msr_frame_worst_ns = 0;
+                    {   // the screen: how long each new picture stayed (vsync_thread)
+                        extern volatile int msr_vsync_lock;
+                        static unsigned h0[4];
+                        unsigned h[4] = {g_held[0], g_held[1], g_held[2], g_held[3]};
+                        if (g_vs_on)
+                            msr_receipt("  screen: pictures held 1 refresh %u, 2 refreshes %u, 3 refreshes %u, 4 or more %u (refresh %.3f Hz; frame timing %s)",
+                                        h[0] - h0[0], h[1] - h0[1], h[2] - h0[2], h[3] - h0[3],
+                                        msr_vsync_period_ns ? 1e9 / (double)msr_vsync_period_ns : 0.0, msr_vsync_lock ? "Screen" : "Timer");
+                        for (int k = 0; k < 4; k++) h0[k] = h[k];
+                    }
                     for (int k = 0; k < 3; k++) f0[k] = fg[k];
                     i0 = i1; g0 = g1; b0 = b1;
                 }
@@ -1280,6 +1357,7 @@ int main(int argc, char** argv) {
         // nothing new returns at once, so this costs almost nothing.
         svcSleepThread(2000000);
     }
+    vsync_stop();
     port_menu_clocks_restore();
     msr_receipt("quit");
     msr_log_close();
