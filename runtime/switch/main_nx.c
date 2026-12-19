@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <switch.h>
 #include "boot.h"
-#define MSR_VERSION "0.8.8 test (frame timing follows the screen)"
+#define MSR_VERSION "0.8.9 test (screen refresh signal from the game's own display)"
 #include "frame_plan.h"
 #include "audio_stretch.h"
 #include "music_mods.h"
@@ -89,14 +89,62 @@ static void vsync_thread(void* arg) {
         }
     }
 }
-static void vsync_start(void) {
+// The game's window. libnx's own default window (display/default_window.c) opens the display and
+// keeps it private, and the display can't be opened a second time (0.8.8 got 00001272 asking), so
+// the window is made here instead, the same way, and the vsync event comes from this display.
+// Defining these three replaces libnx's copy at link time.
+static ViDisplay g_win_disp;
+static ViLayer g_win_layer;
+static NWindow g_win;
+static Result g_win_rc;
+NWindow* nwindowGetDefault(void) { return &g_win; }
+void __nx_win_init(void) {
     Result rc = viInitialize(ViServiceType_Default);
-    if (R_SUCCEEDED(rc)) rc = viOpenDefaultDisplay(&g_vs_disp);
-    if (R_SUCCEEDED(rc)) rc = viGetDisplayVsyncEvent(&g_vs_disp, &g_vs_event);
+    if (R_SUCCEEDED(rc)) {
+        rc = viOpenDefaultDisplay(&g_win_disp);
+        if (R_SUCCEEDED(rc)) {
+            rc = viCreateLayer(&g_win_disp, &g_win_layer);
+            if (R_SUCCEEDED(rc)) {
+                rc = viSetLayerScalingMode(&g_win_layer, ViScalingMode_FitToLayer);
+                if (R_SUCCEEDED(rc)) {
+                    rc = nwindowCreateFromLayer(&g_win, &g_win_layer);
+                    if (R_SUCCEEDED(rc)) nwindowSetDimensions(&g_win, 1280, 720);
+                }
+                if (R_FAILED(rc)) viCloseLayer(&g_win_layer);
+            }
+            if (R_FAILED(rc)) viCloseDisplay(&g_win_disp);
+        }
+        if (R_FAILED(rc)) viExit();
+    }
+    g_win_rc = rc;
+    if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_BadGfxInit));
+}
+void __nx_win_exit(void) {
+    nwindowClose(&g_win);
+    viCloseLayer(&g_win_layer);
+    viCloseDisplay(&g_win_disp);
+    viExit();
+}
+
+// Tries, in order: the vsync event of the display the game draws on, then of the handheld screen
+// ("Internal") opened on its own. Every try goes in the receipt with its result.
+static int g_vs_disp_own;   // 1: g_vs_disp was opened here and is closed at the end
+static void vsync_start(void) {
+    Result rc = viGetDisplayVsyncEvent(&g_win_disp, &g_vs_event);
+    msr_receipt("frame timing: vsync event from the game's display (id %llu): %08X", (unsigned long long)g_win_disp.display_id, rc);
+    if (R_FAILED(rc)) {
+        Result r2 = viOpenDisplay("Internal", &g_vs_disp);
+        Result r3 = R_SUCCEEDED(r2) ? viGetDisplayVsyncEvent(&g_vs_disp, &g_vs_event) : r2;
+        msr_receipt("frame timing: vsync event from the handheld screen: open %08X, event %08X", r2, r3);
+        if (R_SUCCEEDED(r2)) g_vs_disp_own = 1;
+        if (R_FAILED(r3) && g_vs_disp_own) { viCloseDisplay(&g_vs_disp); g_vs_disp_own = 0; }
+        rc = r3;
+    }
     if (R_SUCCEEDED(rc)) {
         g_vs_run = 1;
         rc = threadCreate(&g_vs_thread, vsync_thread, 0, 0, 0x4000, 0x20, 2);   // above the screens' loop, on its core
         if (R_SUCCEEDED(rc)) rc = threadStart(&g_vs_thread);
+        if (R_FAILED(rc)) { g_vs_run = 0; eventClose(&g_vs_event); }
     }
     g_vs_on = R_SUCCEEDED(rc);
     if (g_vs_on) msr_receipt("frame timing: listening to the screen's refreshes");
@@ -108,8 +156,7 @@ static void vsync_stop(void) {
     threadWaitForExit(&g_vs_thread);
     threadClose(&g_vs_thread);
     eventClose(&g_vs_event);
-    viCloseDisplay(&g_vs_disp);
-    viExit();
+    if (g_vs_disp_own) viCloseDisplay(&g_vs_disp);
 }
 
 // ---- the game ------------------------------------------------------------------------------------

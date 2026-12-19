@@ -1,5 +1,23 @@
 # Progress log (newest first)
 
+## 2026-12-19: 0.8.9 test, screen refresh signal from the game's own display
+
+- run035 (0.8.8, Frame timing Screen, frame rate 60): "frame timing: the screen's refresh signal is not
+  available (00001272)", so the game stayed on its free-running 60 Hz timer and no "pictures held" lines
+  were written. vsync_start opened the default display a second time (libnx's default window already holds
+  it); 00001272 is VI module 114, description 9 (read here as the display being open already, not confirmed).
+- main_nx.c now defines nwindowGetDefault, __nx_win_init and __nx_win_exit itself (the same steps as libnx's
+  display/default_window.c, which they replace at link time), keeps the ViDisplay and takes the vsync event
+  from it. If that fails it tries the handheld screen ("Internal") opened on its own. Each try is a receipt
+  line with its result code.
+- port_menu.c: the startup line also gives the frame rate setting, so a receipt shows whether it ran at 30 or 60.
+- 0.8.8 (frame timing follows the screen): vsync thread in main_nx.c, sched_timer_follow and
+  sched_timer_set_period in os/sched.c, gsp_vblank following the screen 1.5 ms after each refresh in
+  os/hle_hid_gsp.c, port menu row Frame timing (Screen or Timer, vsync= in settings.ini), rows 21 px apart.
+- Also in run035: 6 fragment shaders compiled on the Switch while playing (about 450 ms each, in the
+  background, 0 draws waited); they go to the shader cache. One "render target set started over" at the
+  title screen, by design (surf_reset_all).
+
 ## 2026-11-25: 0.8.7 test, 3 screen buffers option, steadier frame counter
 
 - Alec: 60 a second at 1.5x is close now, with the counter moving between 59, 59.9 and 60.4.

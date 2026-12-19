@@ -164,7 +164,7 @@ void port_menu_init(const char* settings_path) {
     msr_extras = (u32)g_set.extras;
     msr_receipt("menu: settings %s: layout %s, CPU clock %s", found ? "loaded" : "default", k_layout_names[g_set.layout],
                 k_clock_names[g_set.clock]);
-    msr_receipt("menu: frame timing %s", g_set.vsync ? "Screen" : "Timer");
+    msr_receipt("menu: frame timing %s, frame rate %s", g_set.vsync ? "Screen" : "Timer", g_set.fps60 ? "60" : "30 (3DS)");
     msr_receipt("menu: show newest frame %s; extras: gallery unlocks %s, every difficulty %s, Fusion suit %s",
                 g_set.newest ? "on" : "off", (g_set.extras & MSR_EXTRA_GALLERIES) ? "on" : "off",
                 (g_set.extras & MSR_EXTRA_DIFFICULTY) ? "on" : "off", (g_set.extras & MSR_EXTRA_FUSION) ? "on" : "off");
