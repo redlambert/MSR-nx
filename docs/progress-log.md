@@ -11,6 +11,14 @@
   from it. If that fails it tries the handheld screen ("Internal") opened on its own. Each try is a receipt
   line with its result code.
 - port_menu.c: the startup line also gives the frame rate setting, so a receipt shows whether it ran at 30 or 60.
+- Local builds update themselves (like ALBW-nx): tools/switch/local_build.sh makes its folder a copy
+  of github.com/redlambert/MSR-nx main on each run (git fetch, reset to it; build/local is untracked and
+  kept), restarts itself if the update changed it, and now builds the port's own code and shaders on the
+  PC (the file list read from tools/switch/nxbuild.sh, so the GitHub kit and local builds match). The kit
+  folder is only used for libuam.a and analyze.py, so a new msr-kit download per build is no longer needed.
+  Progress bars with time left for the game code and the runtime, elapsed time for the translate steps.
+  Output also goes to Downloads as MSR-nx_<version>.zip holding switch/msr/msr.nro.
+  mkshaders.py takes uam's path from the UAM environment variable (uam.exe on Windows).
 - 0.8.8 (frame timing follows the screen): vsync thread in main_nx.c, sched_timer_follow and
   sched_timer_set_period in os/sched.c, gsp_vblank following the screen 1.5 ms after each refresh in
   os/hle_hid_gsp.c, port menu row Frame timing (Screen or Timer, vsync= in settings.ini), rows 21 px apart.

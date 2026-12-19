@@ -12,7 +12,8 @@ import os
 import subprocess
 import sys
 
-UAM = '/opt/devkitpro/tools/bin/uam'
+# UAM: the environment variable when set (local_build.sh on Windows passes uam.exe's Windows path)
+UAM = os.environ.get('UAM') or '/opt/devkitpro/tools/bin/uam'
 KERNELS = ['fill', 'copy', 'transfer', 'store', 'load', 'texdecode', 'screen', 'transfer_img', 'copy_img', 'hires', 'texup', 'imgcopy', 'dump']
 
 WRAPPER = '''#version 460

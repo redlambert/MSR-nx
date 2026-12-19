@@ -1,4 +1,10 @@
-# Switch build (devkitPro's devkitA64 Docker image)
+# Switch build
+
+On Alec's PC: `bash /c/MSR-nx-src/tools/switch/local_build.sh /c/MSR-game /c/MSR-kit` in devkitPro's
+MSYS2 terminal. It updates the folder from the fork on GitHub, builds everything and leaves
+`MSR-nx_<version>.zip` (switch/msr/msr.nro) in Downloads. See the comments at the top of the script.
+
+## In devkitPro's devkitA64 Docker image (the GitHub kit workflow)
 
 Run from a folder (`W`) that holds `gen/` (generated C from tools/gen/generate.py):
 

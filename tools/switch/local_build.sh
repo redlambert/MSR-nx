@@ -1,53 +1,124 @@
 #!/bin/bash
-# MSR-nx: builds msr.nro on your own PC from your own game files and the runtime kit.
+# MSR-nx: builds msr.nro on your own PC from your own game files. It first brings in what was
+# uploaded to the fork on GitHub, then builds the port's own code here too, so after an upload this
+# one command is all a new build needs (no repo ZIP, no new kit download).
 #
-# Run in devkitPro's MSYS2 terminal (Start, devkitPro, MSYS2), from the repository folder:
+# Run in devkitPro's MSYS2 terminal (Start, devkitPro, MSYS2), from anywhere:
 #
-#     bash tools/switch/local_build.sh <game folder> <kit folder>
+#     bash /c/MSR-nx-src/tools/switch/local_build.sh /c/MSR-game /c/MSR-kit
 #
-#   <game folder>  holds code.bin and exheader.bin (made by extract_3ds.py)
-#   <kit folder>   the unzipped "msr-kit" download from the "Switch runtime kit" workflow
+#   <game folder>  holds code.bin and exheader.bin (made by extract_3ds.py), and official.nro
+#                  (the official release's msr.nro) for its precompiled shaders
+#   <kit folder>   an unzipped "msr-kit" download: only its libuam.a (the shader compiler that runs
+#                  on the Switch) and analyze.py (msr2ds's function finder) are used; both rarely
+#                  change, so any recent kit does
 #
-# Shader pack: put the official release's msr.nro in the game folder as official.nro and its
-# precompiled shaders are copied into this build, so effects do not compile on the Switch the
-# first time they appear. (The renderer and shader tools are unchanged since 0.6.1.)
+# The folder this script is in becomes a copy of github.com/redlambert/MSR-nx (main) each run: files
+# the fork has are written over, files it doesn't have (build/local with the translated game code)
+# stay. Never edit files here by hand; upload to the fork instead.
 #
-# Needs: devkitPro with switch-dev, and Python 3 with capstone (py -3 -m pip install capstone).
-# Game files and everything made from them stay in build/local/ on this PC. Never commit it.
+# Built output: build/local/out/msr.nro, and the same file in a zip in your Downloads folder
+# (MSR-nx_<version>.zip, holding switch/msr/msr.nro) to copy onto the SD card.
+#
+# Needs: devkitPro with switch-dev and uam, git, and Python 3 with capstone
+# (py -3 -m pip install capstone). Game files and everything made from them stay in build/local/
+# on this PC. Never commit it.
 #
 # The first build translates and compiles the game's code (about 15 to 60 minutes, depending on
-# the PC). After that, a build with a new kit only links, which takes seconds.
+# the PC). After that only what changed is compiled again.
 
 set -e
 
-GAME="$1"
-KIT="$2"
-if [ -z "$GAME" ] || [ -z "$KIT" ]; then
-    echo "usage: bash tools/switch/local_build.sh <game folder> <kit folder>"
-    exit 1
-fi
-
-if [ ! -f runtime/switch/main_nx.c ]; then
-    echo "error: run this from the MSR-nx repository folder"
-    exit 1
-fi
-
-export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
-export PATH=$DEVKITPRO/devkitA64/bin:$DEVKITPRO/tools/bin:$PATH
-B=build/local
+REPO_URL="https://github.com/redlambert/MSR-nx.git"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO"
 
 fail() {
     echo
     echo "error: $1"
     exit 1
 }
+unix_path() {
+    if command -v cygpath > /dev/null 2>&1; then cygpath -u "$1"; else echo "$1"; fi
+}
+win_path() {
+    if command -v cygpath > /dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi
+}
+fmt_time() {
+    printf '%d:%02d' $(($1 / 60)) $(($1 % 60))
+}
+# progress bar: done, total, start time (seconds)
+bar() {
+    local d=$1 t=$2 s=$3 w=30
+    local el=$(( $(date +%s) - s ))
+    local f=$w
+    [ "$t" -gt 0 ] && f=$(( d * w / t ))
+    local left="working it out"
+    if [ "$d" -gt 0 ] && [ "$d" -lt "$t" ]; then left="about $(fmt_time $(( el * (t - d) / d ))) left"; fi
+    [ "$d" -ge "$t" ] && left="done"
+    printf '\r    [%-30s] %d of %d, %s elapsed, %s   ' "$(printf '%*s' "$f" '' | tr ' ' '#')" "$d" "$t" "$(fmt_time "$el")" "$left"
+}
+# runs a command in the background with its output in a log file and an elapsed-time line, for
+# steps with no count to show: with_timer <label> <log file> <command...>
+with_timer() {
+    local label="$1" log="$2"; shift 2
+    local s=$(date +%s)
+    "$@" > "$log" 2>&1 &
+    local pid=$!
+    while kill -0 "$pid" 2> /dev/null; do
+        printf '\r    %s, %s elapsed   ' "$label" "$(fmt_time $(( $(date +%s) - s )))"
+        sleep 1
+    done
+    local rc=0
+    wait "$pid" || rc=$?
+    printf '\r    %s, %s elapsed   \n' "$label" "$(fmt_time $(( $(date +%s) - s )))"
+    return $rc
+}
+
+[ -n "$1" ] && [ -n "$2" ] || fail "usage: bash /c/MSR-nx-src/tools/switch/local_build.sh /c/MSR-game /c/MSR-kit"
+GAME="$(unix_path "$1")"
+KIT="$(unix_path "$2")"
+
+export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
+export PATH=$DEVKITPRO/devkitA64/bin:$DEVKITPRO/tools/bin:$PATH
+B=build/local
+
+# ---- the fork's latest files -----------------------------------------------------------------
+echo "[1/8] Bringing in the fork's latest files from GitHub"
+command -v git > /dev/null || fail "git not found. In this terminal run: pacman -S --needed git"
+if [ ! -d .git ]; then
+    echo "    first run: making this folder a copy of $REPO_URL (build/local is kept)"
+    git init -q
+    git remote add origin "$REPO_URL"
+fi
+git config core.autocrlf false
+BEFORE="$(git rev-parse -q --verify HEAD 2> /dev/null || echo none)"
+git fetch -q --depth 1 origin main || fail "could not reach GitHub (the message above says why)"
+git reset -q --hard FETCH_HEAD
+AFTER="$(git rev-parse HEAD)"
+echo "    commit ${AFTER:0:7}: $(git log -1 --format=%s)"
+# an update may have changed this script while bash was running the old copy: start the new one
+if [ "$AFTER" != "$BEFORE" ] && [ -z "$MSR_BUILD_RESTARTED" ]; then
+    echo "    updated: starting the new build script"
+    export MSR_BUILD_RESTARTED=1
+    exec bash "$REPO/tools/switch/local_build.sh" "$@"
+fi
+VERSION="$(sed -n 's/^#define MSR_VERSION "\([^ "]*\).*/\1/p' runtime/switch/main_nx.c)"
+[ -n "$VERSION" ] || VERSION="local"
+echo "    MSR-nx $VERSION"
 
 # ---- tools -----------------------------------------------------------------------------------
-echo "[1/6] Checking tools"
+echo "[2/8] Checking tools"
 command -v aarch64-none-elf-gcc > /dev/null || fail "devkitA64 not found. In this terminal run: pacman -S --needed switch-dev"
 command -v nacptool > /dev/null || fail "nacptool not found. In this terminal run: pacman -S --needed switch-dev"
 command -v elf2nro > /dev/null || fail "elf2nro not found. In this terminal run: pacman -S --needed switch-dev"
 [ -f "$DEVKITPRO/libnx/lib/libdeko3d.a" ] || fail "deko3d not found. In this terminal run: pacman -S --needed switch-dev"
+UAM_BIN=""
+for u in "$DEVKITPRO/tools/bin/uam.exe" "$DEVKITPRO/tools/bin/uam"; do
+    if [ -f "$u" ]; then UAM_BIN="$u"; break; fi
+done
+[ -n "$UAM_BIN" ] || fail "uam (deko3d's shader compiler) not found. In this terminal run: pacman -S --needed switch-dev uam"
+export UAM="$(win_path "$UAM_BIN")"
 
 PY=""
 for p in py /c/Windows/py.exe python3 python; do
@@ -57,20 +128,25 @@ for p in py /c/Windows/py.exe python3 python; do
     fi
 done
 [ -n "$PY" ] || fail "Python 3 not found. Install it from python.org (tick 'Add python.exe to PATH'), then reopen this terminal"
-"$PY" -c "import capstone" > /dev/null 2>&1 || fail "capstone not installed. In PowerShell run: py -3 -m pip install capstone"
+# The Windows launcher (py) follows a script's first line ("#!/usr/bin/env python3"), which in MSYS2
+# finds MSYS2's own Python instead of the one with capstone; -3 makes it take Windows Python 3.
+PYA=""
+case "$(basename "$PY")" in py|py.exe) PYA="-3" ;; esac
+pyrun() { "$PY" $PYA "$@"; }
+pyrun -c "import capstone" > /dev/null 2>&1 || fail "capstone not installed. In PowerShell run: py -3 -m pip install capstone"
 
 # ---- inputs ----------------------------------------------------------------------------------
-echo "[2/6] Checking the game files and the kit"
+echo "[3/8] Checking the game files and the kit"
 [ -f "$GAME/code.bin" ] || fail "no code.bin in $GAME"
 [ -f "$GAME/exheader.bin" ] || fail "no exheader.bin in $GAME"
-[ -f "$KIT/libuam.a" ] || fail "no libuam.a in $KIT (unzip the msr-kit download there)"
-[ -f "$KIT/analyze.py" ] || fail "no analyze.py in $KIT"
-ls "$KIT"/nxrt/*.o > /dev/null 2>&1 || fail "no nxrt/*.o in $KIT"
+[ -f "$KIT/libuam.a" ] || fail "no libuam.a in $KIT (unzip an msr-kit download there)"
+[ -f "$KIT/analyze.py" ] || fail "no analyze.py in $KIT (unzip an msr-kit download there)"
 
-mkdir -p "$B/extract" "$B/gen" "$B/nxobj" "$B/out"
+mkdir -p "$B/extract" "$B/gen" "$B/nxobj" "$B/nxrt" "$B/out"
 cp "$GAME/code.bin" "$GAME/exheader.bin" "$B/extract/"
+cp "$KIT/analyze.py" "$B/analyze.py"
 
-"$PY" - "$B/extract" <<'PY'
+pyrun - "$B/extract" <<'PY'
 import hashlib
 import importlib.util
 import json
@@ -115,23 +191,24 @@ EXTRA=""
 if [ -f "$GAME/extra_entries.txt" ]; then EXTRA="$GAME/extra_entries.txt"; fi
 STAMP=$(cat tools/gen/*.py runtime/cpu/*.h runtime/os/*.h "$KIT/analyze.py" $EXTRA | sha256sum | cut -c1-16)
 if [ -f "$B/gen/table.c" ] && [ "$(cat "$B/stamp" 2>/dev/null)" = "$STAMP" ]; then
-    echo "[3/6] Game code already translated: skipping"
+    echo "[4/8] Game code already translated: skipping"
 else
-    echo "[3/6] Translating the game code to C (a few minutes)"
+    echo "[4/8] Translating the game code to C (a few minutes)"
     rm -rf "$B/gen" "$B/nxobj"
     mkdir -p "$B/gen" "$B/nxobj"
-    "$PY" "$KIT/analyze.py" "$B/extract" > "$B/analyze.log" || fail "analyze.py failed (see $B/analyze.log)"
-    "$PY" tools/gen/generate.py "$B/extract" "$B/extract/functions.csv" "$B/gen" $EXTRA || fail "generate.py failed"
+    with_timer "finding the game's functions" "$B/analyze.log" pyrun "$B/analyze.py" "$B/extract" || fail "analyze.py failed (see $B/analyze.log)"
+    EXTRA_W=""
+    [ -z "$EXTRA" ] || EXTRA_W="$(win_path "$EXTRA")"
+    with_timer "writing the C code" "$B/generate.log" pyrun tools/gen/generate.py "$B/extract" "$B/extract/functions.csv" "$B/gen" $EXTRA_W || fail "generate.py failed (see $B/generate.log)"
     echo "$STAMP" > "$B/stamp"
 fi
 
 # ---- compile the game code (only units not yet compiled) -------------------------------------
-echo "[4/6] Compiling the game code (the first time is the long part)"
+echo "[5/8] Compiling the game code (the first time is the long part)"
 ARCH="-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE"
 FLAGS="-O2 $ARCH -ffunction-sections -fdata-sections -w -fno-strict-aliasing -ffp-contract=off -D__SWITCH__ -Iruntime/cpu -Iruntime/os -I$B/gen"
 export FLAGS B
 JOBS=$(nproc)
-todo=0
 for f in "$B"/gen/unit_*.c "$B/gen/table.c"; do
     o="$B/nxobj/$(basename "$f" .c).o"
     if [ ! -f "$o" ] || [ "$f" -nt "$o" ]; then
@@ -141,24 +218,81 @@ done > "$B/todo.txt"
 todo=$(wc -l < "$B/todo.txt")
 total=$(ls "$B"/gen/unit_*.c "$B/gen/table.c" | wc -l)
 echo "    $todo of $total units to compile, $JOBS at a time"
-rm -f "$B/failed.txt"
-xargs -a "$B/todo.txt" -P "$JOBS" -I{} sh -c '
-    f="{}"
-    b=$(basename "$f" .c)
-    if aarch64-none-elf-gcc $FLAGS -c "$f" -o "$B/nxobj/$b.o.tmp"; then
-        mv "$B/nxobj/$b.o.tmp" "$B/nxobj/$b.o"
-        echo "    built $b"
-    else
-        echo "$b" >> "$B/failed.txt"
-    fi'
-[ ! -f "$B/failed.txt" ] || fail "these units did not compile: $(tr '\n' ' ' < "$B/failed.txt")"
+rm -f "$B/failed.txt" "$B/done.txt"
+touch "$B/done.txt"
+if [ "$todo" -gt 0 ]; then
+    T0=$(date +%s)
+    xargs -a "$B/todo.txt" -P "$JOBS" -I{} sh -c '
+        f="{}"
+        b=$(basename "$f" .c)
+        if aarch64-none-elf-gcc $FLAGS -c "$f" -o "$B/nxobj/$b.o.tmp" 2> "$B/nxobj/$b.err"; then
+            mv "$B/nxobj/$b.o.tmp" "$B/nxobj/$b.o"
+            rm -f "$B/nxobj/$b.err"
+        else
+            echo "$b" >> "$B/failed.txt"
+        fi
+        echo "$b" >> "$B/done.txt"' &
+    XP=$!
+    while kill -0 "$XP" 2> /dev/null; do
+        bar "$(wc -l < "$B/done.txt")" "$todo" "$T0"
+        sleep 1
+    done
+    wait "$XP" || true
+    bar "$(wc -l < "$B/done.txt")" "$todo" "$T0"
+    echo
+fi
+if [ -f "$B/failed.txt" ]; then
+    for b in $(cat "$B/failed.txt"); do cat "$B/nxobj/$b.err" 2> /dev/null | head -20; done
+    fail "these units did not compile: $(tr '\n' ' ' < "$B/failed.txt")"
+fi
 
-# ---- link ------------------------------------------------------------------------------------
-echo "[5/6] Linking msr.nro"
+# ---- the port's own code and shaders (what the msr-kit download used to hold) ----------------
+echo "[6/8] Building the port's own code"
+with_timer "the renderer's shaders" "$B/mkshaders.log" pyrun tools/switch/mkshaders.py "$(win_path "$REPO/runtime")" "$(win_path "$REPO/$B")" || { cat "$B/mkshaders.log"; fail "the renderer's shaders did not compile (see above)"; }
+# the same files and flags as tools/switch/nxbuild.sh (the GitHub kit), read from it so the two match
+RT="$(sed -n 's/^for f in \(.*\); do$/\1/p' tools/switch/nxbuild.sh)"
+[ -n "$RT" ] || fail "could not read the runtime's file list from tools/switch/nxbuild.sh"
+CFLAGS="-O2 $ARCH -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off -Wall -Wno-unused -Wno-format-truncation -D__SWITCH__ -I$DEVKITPRO/libnx/include -Iruntime/cpu -Iruntime/os -Iruntime/gpu -I$B/nxout"
+export CFLAGS
+rm -rf "$B/nxrt"
+mkdir -p "$B/nxrt"
+{
+    for f in $RT; do echo "gcc runtime/$f $(basename "$f" .c).o"; done
+    echo "gxx runtime/gpu/dk/vram_ref.cpp vram_ref.o -fno-exceptions -fno-rtti -Iruntime/gpu/dk"
+    echo "gcc runtime/os/music_decoders.c music_decoders.o -w"
+    echo "gxx runtime/os/music_mods.cpp music_mods.o -std=gnu++17"
+} > "$B/rt_todo.txt"
+rt_total=$(wc -l < "$B/rt_todo.txt")
+rm -f "$B/rt_failed.txt" "$B/rt_done.txt"
+touch "$B/rt_done.txt"
+T0=$(date +%s)
+xargs -a "$B/rt_todo.txt" -P "$JOBS" -L 1 sh -c '
+    cc=aarch64-none-elf-gcc
+    [ "$0" = gxx ] && cc=aarch64-none-elf-g++
+    src="$1"; obj="$2"; shift 2
+    if ! $cc $CFLAGS "$@" -c "$src" -o "$B/nxrt/$obj" 2> "$B/nxrt/$obj.err"; then
+        echo "$src" >> "$B/rt_failed.txt"
+    fi
+    echo "$src" >> "$B/rt_done.txt"' &
+XP=$!
+while kill -0 "$XP" 2> /dev/null; do
+    bar "$(wc -l < "$B/rt_done.txt")" "$rt_total" "$T0"
+    sleep 1
+done
+wait "$XP" || true
+bar "$(wc -l < "$B/rt_done.txt")" "$rt_total" "$T0"
+echo
+if [ -f "$B/rt_failed.txt" ]; then
+    cat "$B"/nxrt/*.err 2> /dev/null | grep -v "^ *$" | head -40
+    fail "these runtime files did not compile: $(tr '\n' ' ' < "$B/rt_failed.txt")"
+fi
+
+# ---- the shader pack, from the official msr.nro --------------------------------------------------
+echo "[7/8] Shader pack"
 PACKOBJ=""
 rm -f "$B/shaders.pack"
 if [ -f "$GAME/official.nro" ]; then
-    "$PY" - "$GAME/official.nro" "$B/shaders.pack" <<'PY'
+    pyrun - "$(win_path "$GAME/official.nro")" "$(win_path "$REPO/$B/shaders.pack")" <<'PY'
 import struct
 import sys
 
@@ -204,18 +338,32 @@ if [ -f "$B/shaders.pack" ]; then
 else
     echo "    no shader pack (put the official msr.nro in the game folder as official.nro to add one)"
 fi
+echo "[8/8] Linking msr.nro"
 aarch64-none-elf-gcc -specs=$DEVKITPRO/libnx/switch.specs $ARCH -Wl,--gc-sections \
     -o "$B/out/msr.elf" \
-    "$KIT"/nxrt/*.o \
+    "$B"/nxrt/*.o \
     "$B"/nxobj/*.o \
     $PACKOBJ \
     "$KIT/libuam.a" \
     -L$DEVKITPRO/libnx/lib -ldeko3d -lnx -lm -lstdc++
-nacptool --create "MSR-nx" "FurryLilManChild" "0.7.0-local" "$B/out/msr.nacp"
+nacptool --create "MSR-nx" "FurryLilManChild" "$VERSION-local" "$B/out/msr.nacp"
 elf2nro "$B/out/msr.elf" "$B/out/msr.nro" --nacp="$B/out/msr.nacp" --icon=runtime/switch/res/icon.jpg > /dev/null
 
-echo "[6/6] Done"
+# ---- the SD card zip in Downloads --------------------------------------------------------------
+DL="$(unix_path "${USERPROFILE:-$HOME}")/Downloads"
+mkdir -p "$DL"
+ZIP="$DL/MSR-nx_$VERSION.zip"
+rm -f "$ZIP"
+pyrun - "$(win_path "$REPO/$B/out/msr.nro")" "$(win_path "$ZIP")" <<'PY'
+import sys
+import zipfile
+with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED) as z:
+    z.write(sys.argv[1], 'switch/msr/msr.nro')
+PY
+
 echo
-echo "    $(pwd)/$B/out/msr.nro"
+echo "Done: MSR-nx $VERSION"
+echo "    $(win_path "$REPO/$B/out/msr.nro")"
+echo "    $(win_path "$ZIP") (holds switch/msr/msr.nro)"
 echo
-echo "Copy it to sdmc:/switch/msr/ on the Switch, replacing the old msr.nro."
+echo "On the Switch, replace sdmc:/switch/msr/msr.nro with it."
